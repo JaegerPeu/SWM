@@ -2,6 +2,7 @@ import streamlit as st
 from sheets import (
     login_banker, get_clientes, get_contas, registrar_solicitacao,
     get_solicitacoes_abertas, solicitar_cancelamento,
+    get_assinantes, destino_terceiro,
 )
 from email_notif import enviar_email, enviar_email_cancelamento
 try:
@@ -299,6 +300,59 @@ def clear_nc():
     for k in ["nc_banco","nc_b_cod","nc_b_nome","nc_agencia","nc_tipo",
               "nc_conta","nc_digito","nc_titular","nc_cpf","nc_titularidade","radio_contas"]:
         st.session_state.pop(k, None)
+
+OUTRO_ASSINANTE = "Outra pessoa (informar os dados)"
+
+def campo_assinante(conta_btg, c):
+    """TED para terceiro: quem vai assinar a autorização no Clicksign (23/12/2026).
+    Devolve (texto para a solicitação, lista do que falta preencher)."""
+    terceiro = c.get("terceiro")
+    if terceiro is None:
+        terceiro = destino_terceiro(conta_btg, c["titular"], c["cpf_cnpj_titular"])
+    if terceiro is None:
+        resp = st.radio("A conta de destino é de terceiro?", ["Sim", "Não, é do próprio cliente"],
+                        index=None, horizontal=True, key="ass_terceiro")
+        if resp is None:
+            return "", ["se a conta de destino é de terceiro"]
+        terceiro = resp == "Sim"
+    if not terceiro:
+        return "", []
+
+    st.markdown("**Autorização no Clicksign**")
+    st.caption("A conta de destino é de terceiro, então a TED depende da assinatura do cliente.")
+    pessoas = [p for p in get_assinantes(conta_btg) if p["papel"] != "Empresa"]
+    pessoa = None
+    if pessoas:
+        i = st.selectbox(
+            "Quem vai assinar?", list(range(len(pessoas))) + [-1], index=None,
+            placeholder="Selecione quem vai assinar", key="ass_pessoa",
+            format_func=lambda n: OUTRO_ASSINANTE if n == -1 else
+                " · ".join(x for x in (pessoas[n]["nome"], pessoas[n]["email"]) if x))
+        if i is None:
+            return "", ["quem vai assinar no Clicksign"]
+        pessoa = pessoas[i] if i >= 0 else None
+    else:
+        st.info("Não há ninguém cadastrado para esta conta. Informe os dados de quem vai assinar.")
+
+    if pessoa:
+        nome, doc, email = pessoa["nome"], pessoa["cpf_cnpj"], pessoa["email"]
+        if not email:
+            email = st.text_input("E-mail de quem vai assinar", key="ass_email").strip()
+    else:
+        nome  = st.text_input("Nome completo de quem vai assinar", key="ass_nome").strip()
+        a, b  = st.columns(2)
+        doc   = a.text_input("CPF / CNPJ de quem vai assinar", key="ass_doc").strip()
+        email = b.text_input("E-mail de quem vai assinar", key="ass_email").strip()
+
+    faltas = []
+    if len(nome.split()) < 2:
+        faltas.append("nome completo de quem vai assinar")
+    if not pessoa and len("".join(ch for ch in doc if ch.isdigit())) not in (11, 14):
+        faltas.append("CPF/CNPJ válido de quem vai assinar")
+    if "@" not in email or "." not in email.split("@")[-1] or " " in email:
+        faltas.append("e-mail válido de quem vai assinar")
+    texto = " · ".join(x for x in (nome, email, f"CPF/CNPJ {doc}" if doc else "") if x)
+    return texto, faltas
 
 def btg_box(conta_btg, nome):
     logo = _logo_img("SWM")
@@ -604,7 +658,7 @@ with tab1:
             ("CPF/CNPJ",           d["cpf_cnpj_titular"]),
             ("Valor",              f"R$ {fmt_money(float(d['valor']))}"),
             ("Data pagamento",     d["data_br"]),
-        ]:
+        ] + ([("Assina no Clicksign", d["assinante_clicksign"])] if d.get("assinante_clicksign") else []):
             l, r = st.columns([1, 2])
             l.caption(label)
             r.write(f"**{val}**")
@@ -749,6 +803,7 @@ with tab1:
                         "agencia":          agencia.strip(),  "conta":            conta_n.strip(),
                         "digito":           digito.strip(),   "tipo":             tipo,
                         "titular":          titular_val,      "cpf_cnpj_titular": cpf_cnpj_val,
+                        "terceiro":         titularidade == "Terceiro",
                     }
                     st.session_state.conta_nova = True
                     st.session_state.step       = "transferencia"
@@ -792,6 +847,8 @@ with tab1:
         if valor_str.strip() and parse_valor(valor_str) is None:
             col1.caption("⚠️ Formato inválido")
 
+        assinante, faltas_assinante = campo_assinante(cli["conta_btg"], c)
+
         erro_envio = st.session_state.pop("erro_envio", None)
         if erro_envio:
             st.error(f"Erro ao enviar: {erro_envio}")
@@ -813,6 +870,9 @@ with tab1:
             if valor is None:
                 st.error("Valor inválido. Use o formato: 1.500,00")
                 st.stop()
+            if faltas_assinante:
+                st.error(f"Informe: {', '.join(faltas_assinante)}.")
+                st.stop()
             dados = {
                 "banker_nome":      st.session_state.banker_nome,
                 "banker_email":     st.session_state.banker_email,
@@ -833,6 +893,7 @@ with tab1:
                 "valor_fmt":        fmt_money(valor),
                 "data_br":          data_pag.strftime("%d/%m/%Y"),
                 "finalidade":       finalidade,
+                "assinante_clicksign": assinante,
             }
 
             # Mesmo aviso do card do board: só faz sentido quando o pagamento foi

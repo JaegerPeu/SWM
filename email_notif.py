@@ -45,6 +45,9 @@ def _montar(dados):
     ]
     if dados.get("finalidade"):
         linhas.append(f"Finalidade:     {dados['finalidade']}")
+    if dados.get("assinante_clicksign"):
+        linhas += ["", "CLICKSIGN (TED PARA TERCEIRO)", "─────────────────────────────",
+                   f"Quem assina:    {dados['assinante_clicksign']}"]
     if dados["conta_nova"]:
         linhas.insert(0, "")
         linhas.insert(0, "⚠️  CONTA NOVA — cadastrar em ContasTED após execução")

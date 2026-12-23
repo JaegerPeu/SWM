@@ -108,6 +108,35 @@ def get_contas(cliente_id):
         if str(r["cliente_id"]).strip() == str(cliente_id).strip()
     ]
 
+def _digitos(v):
+    """Só os dígitos, sem zeros à esquerda (a planilha às vezes perde o zero inicial)."""
+    return "".join(ch for ch in str(v or "") if ch.isdigit()).lstrip("0")
+
+@st.cache_data(ttl=300)
+def _ler_assinantes():
+    # get_all_values (e não get_all_records) para conta e CPF continuarem texto.
+    valores = get_ss().worksheet("Assinantes").get_all_values()
+    return [dict(zip(valores[0], linha)) for linha in valores[1:] if any(linha)]
+
+def get_assinantes(conta_btg):
+    """Pessoas cadastradas na conta (aba Assinantes). Aba fora do ar não derruba a TED:
+    devolve vazio e o app pede os dados do assinante à mão."""
+    try:
+        return [r for r in _ler_assinantes() if _digitos(r["conta_btg"]) == _digitos(conta_btg)]
+    except Exception:
+        return []
+
+def destino_terceiro(conta_btg, titular, cpf_cnpj):
+    """True = terceiro, False = mesma titularidade, None = não dá para saber (o app pergunta)."""
+    if "mesma titularidade" in str(titular).lower():
+        return False
+    proprios = {_digitos(r["cpf_cnpj"]) for r in get_assinantes(conta_btg)
+                if r["papel"] in ("Titular", "Cotitular", "Empresa")} - {""}
+    doc = _digitos(cpf_cnpj)
+    if not proprios or not doc:
+        return None
+    return doc not in proprios
+
 def registrar_solicitacao(dados):
     ws = get_ss().worksheet("Solicitacoes")
     rows = ws.get_all_records()
@@ -130,6 +159,10 @@ def registrar_solicitacao(dados):
         "SIM" if dados["conta_nova"] else "NÃO",
         "pendente",
         novo_id,
+        "",                                   # R cancelamento_solicitado
+        "",                                   # S banker_solicitacao_cancelamento
+        dados.get("finalidade", ""),          # T finalidade (23/12/2026: antes não era gravada)
+        dados.get("assinante_clicksign", ""), # U assinante_clicksign (só TED para terceiro)
     ])
     if dados["conta_nova"]:
         _cadastrar_conta_nova(dados)
