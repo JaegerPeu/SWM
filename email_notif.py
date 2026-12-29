@@ -13,6 +13,16 @@ DESTINATARIO = "middle@swmgestao.com.br"
 RELAY_SUBJECT_PREFIX = "[TED-CONFIRM]"
 RELAY_TO_EMAIL = "pedro.duarte@swmgestao.com.br"
 
+def _bloco_final(dados):
+    """PIX: o destino final é o motivo da TED. A operação não usa esta conta."""
+    f = dados.get("final")
+    if not dados.get("pix") or not f:
+        return []
+    return ["", "DESTINO FINAL (MOTIVO DA TED)", "─────────────────────────────",
+            "PIX feito pelo CLIENTE, a partir da conta Banking. Não enviar a TED para esta conta.",
+            f"Titular:  {f['titular']}", f"CPF/CNPJ: {f['cpf_cnpj']}",
+            f"Banco:    {f['banco']}", f"Agência:  {f['agencia']}", f"Conta:    {f['conta']}"]
+
 def _montar(dados):
     linhas = [
         "SOLICITAÇÃO DE TED",
@@ -29,14 +39,15 @@ def _montar(dados):
         "Tipo:     Corrente",
         f"Titular:  {dados['cliente_nome']}",
         "",
-        "DESTINO",
-        "───────",
+        *(["CONTA PARA OPERAR A TED (BANKING DO CLIENTE)", "────────────────────────────────────────────"]
+          if dados.get("pix") else ["DESTINO", "───────"]),
         f"Banco:    {dados['banco_codigo']} — {dados['banco_nome']}",
         f"Agência:  {dados['agencia']}",
         f"Conta:    {dados['conta_destino']}-{dados['digito']}",
         f"Tipo:     {dados['tipo']}",
         f"Titular:  {dados['titular']}",
         f"CPF/CNPJ: {dados['cpf_cnpj_titular']}",
+        *_bloco_final(dados),
         "",
         "TRANSFERÊNCIA",
         "─────────────",
@@ -52,7 +63,7 @@ def _montar(dados):
         linhas.insert(0, "")
         linhas.insert(0, "⚠️  CONTA NOVA — cadastrar em ContasTED após execução")
 
-    prefixo = "[TED][CONTA NOVA] " if dados["conta_nova"] else "[TED] "
+    prefixo = ("[TED]" + ("[PIX]" if dados.get("pix") else "") + ("[CONTA NOVA]" if dados["conta_nova"] else "") + " ")
     assunto = f"{prefixo}{dados['cliente_nome']} — R$ {dados['valor_fmt']} — {dados['banker_nome']}"
     return assunto, "\n".join(linhas)
 
@@ -142,6 +153,34 @@ def enviar_email_cancelamento(dados):
         srv.login(remetente, senha)
         srv.send_message(msg)
 
+    return {"mock": False}
+
+def enviar_email_sem_ok(dados):
+    """O solicitante marcou 'Depende do ok do cliente' e enviou mesmo assim: avisa o Middle, à parte.
+    Só informa; a TED segue normal. O assunto não começa com [TED] para não parecer outra solicitação."""
+    assunto = f"[AVISO] TED pedida sem o ok do cliente: {dados['cliente_nome']} — R$ {dados['valor_fmt']} — {dados['banker_nome']}"
+    corpo = "\n".join([
+        "TED PEDIDA SEM O OK DO CLIENTE",
+        "══════════════════════════════",
+        "",
+        f"{dados['banker_nome']} marcou que esta TED depende do ok do cliente, viu o aviso para aguardar e decidiu continuar.",
+        "A TED será realizada normalmente. Este e-mail é só informativo.",
+        "",
+        f"Cliente:        {dados['cliente_nome']}",
+        f"Valor:          R$ {dados['valor_fmt']}",
+        f"Data pagamento: {dados['data_br']}",
+        f"Destino da TED: {dados['banco_nome']} — {dados['titular']}",
+        *([f"PIX depois:     o cliente faz o PIX para {dados['final']['titular']}"] if dados.get("pix") else []),
+    ])
+    if st.secrets.get("MOCK_EMAIL", False):
+        return {"mock": True, "assunto": assunto, "corpo": corpo}
+    msg = MIMEText(corpo, "plain", "utf-8")
+    msg["Subject"], msg["From"], msg["To"] = assunto, st.secrets["EMAIL_FROM"], DESTINATARIO
+    with smtplib.SMTP("smtp.gmail.com", 587) as srv:
+        srv.ehlo()
+        srv.starttls()
+        srv.login(st.secrets["EMAIL_FROM"], st.secrets["EMAIL_PASSWORD"])
+        srv.send_message(msg)
     return {"mock": False}
 
 def enviar_confirmacao_banker(dados):

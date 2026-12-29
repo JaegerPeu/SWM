@@ -2,9 +2,9 @@ import streamlit as st
 from sheets import (
     login_banker, get_clientes, get_contas, registrar_solicitacao,
     get_solicitacoes_abertas, solicitar_cancelamento,
-    get_assinantes, destino_terceiro,
+    get_assinantes, destino_terceiro, get_contas_banking,
 )
-from email_notif import enviar_email, enviar_email_cancelamento
+from email_notif import enviar_email, enviar_email_cancelamento, enviar_email_sem_ok
 try:
     from wire_ui import render_wire   # aba "Wire" (wire BTG US, clientes offshore) — código em wire_ui.py/sheets_wire.py/email_wire.py
 except Exception as _erro_wire:       # se o módulo do wire falhar ao carregar, a TED continua abrindo normalmente
@@ -319,7 +319,8 @@ def campo_assinante(conta_btg, c):
         return "", []
 
     st.markdown("**Autorização no Clicksign**")
-    st.caption("A conta de destino é de terceiro, então a TED depende da assinatura do cliente.")
+    st.warning("A conta de destino é de terceiro. Depois que você enviar a solicitação, o Middle manda o documento e "
+               "**o cliente ainda precisará assinar no Clicksign**. A TED só sai depois da assinatura.")
     pessoas = [p for p in get_assinantes(conta_btg) if p["papel"] != "Empresa"]
     pessoa = None
     if pessoas:
@@ -353,6 +354,48 @@ def campo_assinante(conta_btg, c):
         faltas.append("e-mail válido de quem vai assinar")
     texto = " · ".join(x for x in (nome, email, f"CPF/CNPJ {doc}" if doc else "") if x)
     return texto, faltas
+
+def _txt(v):
+    """Texto digitado por alguém, seguro para mostrar dentro de HTML ou markdown."""
+    import html
+    return html.escape(str(v)).replace("$", "&#36;").replace("*", "&#42;").replace("_", "&#95;")
+
+@st.dialog("ATENÇÃO: NÓS NÃO FAZEMOS O PIX", width="large")
+def aviso_pix(dados, banking):
+    """Aberto ao enviar uma solicitação com PIX. Fechar ou cancelar não grava nem envia nada."""
+    f = dados["final"]
+    if not banking:
+        st.error("**Este cliente não tem conta Banking cadastrada (BTG, agência 0020).**")
+        st.markdown(f"A transferência pode ser feita por **TED** direto para **{_txt(f['titular'])}**. "
+                    "Se a conta for de terceiro, **depois de instruída a TED o cliente ainda precisará assinar no Clicksign**. O Middle envia o documento a ele.", unsafe_allow_html=True)
+        a, b = st.columns(2)
+        if a.button("Cancelar", key="pix_cancelar", use_container_width=True):
+            st.rerun()
+        if b.button("Fazer por TED", key="pix_vira_ted", type="primary", use_container_width=True):
+            st.session_state.trocar_para_ted = True
+            st.rerun()
+        return
+    st.markdown(
+        '<div style="background:var(--errbg);border:2px solid var(--errline);border-radius:10px;padding:18px 20px;font-size:18px;line-height:1.5;color:var(--text)">'
+        f'Serão enviados <b>R&#36; {dados["valor_fmt"]}</b> por <b>TED</b> para a conta Banking do cliente.<br><br>'
+        f'<b>Quem faz o PIX para {_txt(f["titular"])} é o CLIENTE, pela conta Banking.</b></div>', unsafe_allow_html=True)
+    st.markdown('<style>div[role="dialog"] button:disabled{opacity:.35;cursor:not-allowed}</style>', unsafe_allow_html=True)
+    i = st.radio("**Escolha a conta Banking que vai receber o dinheiro**", range(len(banking)), index=None, key="pix_conta",
+                 format_func=lambda n: f"{banking[n]['banco_nome']} · Ag. {banking[n]['agencia']} · Cc. {banking[n]['conta']}-{banking[n]['digito']} · {banking[n]['titular']}")
+    if i is not None and banking[i]["terceiro"] is None:
+        st.warning("Confira o titular: não consegui confirmar pelo CPF/CNPJ que esta conta é do cliente.")
+    a, b = st.columns(2)
+    if a.button("Cancelar", key="pix_cancelar", use_container_width=True):
+        st.rerun()
+    if b.button("Entendi, enviar para esta conta", key="pix_enviar", type="primary", use_container_width=True, disabled=i is None):
+        c = banking[i]
+        novo = dict(dados, banco_codigo=c["banco_codigo"], banco_nome=c["banco_nome"], agencia=c["agencia"], conta_destino=c["conta"],
+                    digito=c["digito"], tipo=c["tipo"], titular=c["titular"], cpf_cnpj_titular=c["cpf_cnpj_titular"], conta_nova=False)
+        if dados["conta_nova"]:      # guarda o destino final digitado para a próxima vez
+            novo["cadastrar_final"] = {k: dados[k] for k in ("banco_codigo", "banco_nome", "agencia", "conta_destino", "digito", "tipo", "titular", "cpf_cnpj_titular")}
+        st.session_state.sol_pendente = novo
+        st.session_state.step = "enviando"
+        st.rerun()
 
 def btg_box(conta_btg, nome):
     logo = _logo_img("SWM")
@@ -410,6 +453,8 @@ def solicitacao_card(s):
         f'<div class="sol-data">Solicitado em: {s["data"]}</div>',
         f'<div class="sol-data">Pagamento previsto: {pagamento_fmt}</div>',
     ]
+    if s["pix"]:
+        partes_card.append(f'<div class="sol-data"><b>PIX</b> feito pelo cliente para {_txt(s["final_titular"])}</div>')
     if aviso_prazo:
         partes_card.append(aviso_prazo)
     partes_card.append(f'<div class="sol-data">Pedido por: {s["banker_nome"]}</div>')
@@ -489,9 +534,9 @@ def cancelamento_expirado(s):
 def render_board():
     st.subheader("Solicitações em aberto — meus clientes")
     abertas = [s for s in get_solicitacoes_abertas(st.session_state.banker_id) if not cancelamento_expirado(s)]
-    pendentes        = [s for s in abertas if s["status"] == "pendente"]
+    pendentes         = [s for s in abertas if s["status"] == "pendente"]
     em_processo       = [s for s in abertas if s["status"] == "em processo"]
-    em_aprov_cliente  = [s for s in abertas if s["status"] == "em aprovação cliente"]
+    em_aprov_cliente  = [s for s in abertas if s["status"] in ("p/ assinatura (clicksign)", "em aprovação cliente")]
 
     col1, col2, col3 = st.columns(3)
     with col1:
@@ -507,9 +552,9 @@ def render_board():
         for s in em_processo:
             solicitacao_card(s)
     with col3:
-        st.markdown(f'<div class="col-h c3">Em aprovação do cliente <span>{len(em_aprov_cliente)}</span></div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="col-h c3">Aguardando assinatura do cliente (Clicksign) <span>{len(em_aprov_cliente)}</span></div>', unsafe_allow_html=True)
         if not em_aprov_cliente:
-            st.caption("Nenhuma solicitação em aprovação do cliente.")
+            st.caption("Nenhuma TED esperando assinatura.")
         for s in em_aprov_cliente:
             solicitacao_card(s)
 
@@ -637,6 +682,15 @@ with tab1:
         else:
             st.error("Caso o e-mail de confirmação não chegue em até 5 minutos, entre em contato com o time de Middle. "
                      "Não refaça a solicitação.")   # vermelho claro para destacar (pedido 19/11/2026)
+        if d.get("assinante_clicksign"):
+            st.warning("✍️ **O cliente ainda precisa assinar no Clicksign.** O Middle vai enviar o documento. Avise o cliente: a TED só sai depois da assinatura.")
+        aviso_ok = st.session_state.get("sol_aviso_ok") or {}
+        if aviso_ok.get("falhou"):
+            st.warning("Não consegui avisar o Middle de que esta TED foi pedida sem o ok do cliente. Avise o time.")
+        elif aviso_ok.get("mock"):
+            with st.expander("📧 E-mail separado ao Middle (teste, não enviado)", expanded=True):
+                st.caption(f"Assunto: {aviso_ok['assunto']}")
+                st.code(aviso_ok["corpo"], language=None)
         if d["conta_nova"]:
             st.warning("⚠️ Conta nova — a equipe irá cadastrar após execução.")
 
@@ -658,7 +712,7 @@ with tab1:
             ("CPF/CNPJ",           d["cpf_cnpj_titular"]),
             ("Valor",              f"R$ {fmt_money(float(d['valor']))}"),
             ("Data pagamento",     d["data_br"]),
-        ] + ([("Assina no Clicksign", d["assinante_clicksign"])] if d.get("assinante_clicksign") else []):
+        ] + ([("PIX feito pelo cliente", d["final"]["titular"])] if d.get("pix") else []) + ([("Assina no Clicksign", d["assinante_clicksign"])] if d.get("assinante_clicksign") else []):
             l, r = st.columns([1, 2])
             l.caption(label)
             r.write(f"**{val}**")
@@ -673,7 +727,8 @@ with tab1:
             st.session_state.sol_conf    = None
             st.session_state.sol_pendente = None
             st.session_state.sol_email_falhou = None
-            st.session_state.pop("valor_ted", None)
+            for k in ("valor_ted", "forma_final", "depende_ok", "pix_conta"):
+                st.session_state.pop(k, None)
             clear_nc()
             st.rerun()
 
@@ -847,7 +902,20 @@ with tab1:
         if valor_str.strip() and parse_valor(valor_str) is None:
             col1.caption("⚠️ Formato inválido")
 
-        assinante, faltas_assinante = campo_assinante(cli["conta_btg"], c)
+        if st.session_state.pop("trocar_para_ted", False):   # veio do aviso: cliente sem conta Banking
+            st.session_state.forma_final = "TED"
+            st.info("Mudei para TED. Se a conta for de terceiro, escolha quem vai assinar no Clicksign e envie de novo.")
+        pix = st.radio("Como o destino final vai receber?", ["TED", "PIX"], key="forma_final", horizontal=True) == "PIX"
+        if pix:
+            st.caption("O PIX é feito pelo cliente. Nós enviamos a TED para a conta Banking dele.")
+        # Não trava o envio: mostra o aviso e, se continuar, o Middle recebe um e-mail à parte (29/12/2026).
+        sem_ok = st.checkbox("Depende do ok do cliente", key="depende_ok")
+        if sem_ok:
+            st.warning("**Aguarde o ok do cliente para enviar a solicitação da TED.** "
+                       "Caso queira continuar, a operação poderá fluir sem o ok do cliente.")
+
+        # PIX não passa pelo Clicksign: a nossa TED vai para a conta do próprio cliente.
+        assinante, faltas_assinante = ("", []) if pix else campo_assinante(cli["conta_btg"], c)
 
         erro_envio = st.session_state.pop("erro_envio", None)
         if erro_envio:
@@ -874,6 +942,10 @@ with tab1:
                 st.error(f"Informe: {', '.join(faltas_assinante)}.")
                 st.stop()
             dados = {
+                "sem_ok":           sem_ok,
+                "pix":              pix,
+                "final":            {"banco": f"{c['banco_codigo']} — {c['banco_nome']}", "agencia": c["agencia"], "conta": f"{c['conta']}-{c['digito']}",
+                                     "titular": c["titular"], "cpf_cnpj": c["cpf_cnpj_titular"]} if pix else None,
                 "banker_nome":      st.session_state.banker_nome,
                 "banker_email":     st.session_state.banker_email,
                 "cliente_nome":     cli["nome"],
@@ -908,6 +980,10 @@ with tab1:
             else:
                 dados["aviso_prazo"] = ""
 
+            if pix:
+                st.session_state.pop("pix_conta", None)
+                aviso_pix(dados, get_contas_banking(cli["id"], cli["conta_btg"]))
+                st.stop()
             st.session_state.sol_pendente = dados
             st.session_state.step         = "enviando"
             st.rerun()
@@ -935,6 +1011,13 @@ with tab1:
                     resultado = enviar_email(dados)
                 except Exception as e:
                     st.session_state.sol_email_falhou = str(e)
+                aviso_ok = None
+                if dados.get("sem_ok"):
+                    try:
+                        aviso_ok = enviar_email_sem_ok(dados)
+                    except Exception as e:      # a TED já foi registrada: a falha só aparece na tela final
+                        aviso_ok = {"falhou": str(e)}
+                st.session_state.sol_aviso_ok = aviso_ok
                 # enviar_confirmacao_banker removida daqui (04/09/2026) — a confirmação
                 # com tabela pro solicitante virou parte do e-mail único de time
                 # (notificar_nova_ted, TED-Notion/ted_to_notion_novo.py), disparado

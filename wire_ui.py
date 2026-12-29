@@ -238,8 +238,9 @@ def _board(banker):
         st.code(st.session_state.w_cancel_mail["assunto"] + "\n\n" + st.session_state.w_cancel_mail["corpo"])
     abertas = get_wires_abertas(banker["id"])
     cols = st.columns(3)
-    for col, (rot, stt) in zip(cols, (("Pendente", "pendente"), ("Em Processo", "em processo"), ("Em Aprovação Cliente", "em aprovação cliente"))):
-        grupo = [w for w in abertas if w["status"] == stt]
+    for col, (rot, stt) in zip(cols, (("Pendente", ("pendente",)), ("Em Processo", ("em processo",)),
+                                    ("Aguardando assinatura do cliente (Clicksign)", ("p/ assinatura (clicksign)", "em aprovação cliente")))):
+        grupo = [w for w in abertas if w["status"] in stt]
         with col:
             st.markdown(f"**{rot}** · {len(grupo)}")
             if not grupo:

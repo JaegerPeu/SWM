@@ -137,8 +137,40 @@ def destino_terceiro(conta_btg, titular, cpf_cnpj):
         return None
     return doc not in proprios
 
+# Colunas novas de Solicitacoes (29/12/2026), de V em diante, nesta ordem.
+# Nas TEDs com PIX, banco/agência/conta (E a L) guardam a conta BANKING, que é a que a
+# operação usa; o destino final do PIX fica só nas colunas final_*.
+COLUNAS_NOVAS = ["forma_final", "final_banco", "final_agencia", "final_conta", "final_titular", "final_cpf_cnpj"]
+
+def _garantir_colunas(ws):
+    """Cria os cabeçalhos que faltam. Se a coluna V já tiver outro nome, para antes de gravar."""
+    cab = ws.row_values(1)
+    if cab[21:27] == COLUNAS_NOVAS:
+        return
+    if len(cab) != 21:
+        raise RuntimeError("As colunas de Solicitacoes mudaram. Avise o time de Middle; nada foi gravado.")
+    if ws.col_count < 27:
+        ws.add_cols(27 - ws.col_count)
+    ws.update([COLUNAS_NOVAS], "V1:AA1", raw=True)
+
+def e_banking(c):
+    """Conta Banking = BTG (208), agência 0020 (definido pelo usuário em 29/12/2026)."""
+    return _digitos(c["banco_codigo"]) == "208" and _digitos(c["agencia"]) == "20"
+
+def get_contas_banking(cliente_id, conta_btg):
+    """Contas Banking do cliente. Conta de terceiro fica fora; sem dado para comparar,
+    entra com terceiro=None e a tela pede para conferir o titular."""
+    out = []
+    for c in get_contas(cliente_id):
+        if e_banking(c):
+            t = destino_terceiro(conta_btg, c["titular"], c["cpf_cnpj_titular"])
+            if t is not True:
+                out.append({**c, "terceiro": t})
+    return out
+
 def registrar_solicitacao(dados):
     ws = get_ss().worksheet("Solicitacoes")
+    _garantir_colunas(ws)
     rows = ws.get_all_records()
     novo_id = max((int(r["id"]) for r in rows if str(r.get("id", "")).isdigit()), default=0) + 1
     ws.append_row([
@@ -163,9 +195,13 @@ def registrar_solicitacao(dados):
         "",                                   # S banker_solicitacao_cancelamento
         dados.get("finalidade", ""),          # T finalidade (23/12/2026: antes não era gravada)
         dados.get("assinante_clicksign", ""), # U assinante_clicksign (só TED para terceiro)
+        "PIX" if dados.get("pix") else "TED", # V forma_final; W a AA = final_*
+        *[(dados.get("final") or {}).get(k, "") for k in ("banco", "agencia", "conta", "titular", "cpf_cnpj")],
     ])
     if dados["conta_nova"]:
         _cadastrar_conta_nova(dados)
+    elif dados.get("cadastrar_final"):        # PIX para conta nova: guarda o destino final, não a Banking
+        _cadastrar_conta_nova({**dados, **dados["cadastrar_final"]})
     get_solicitacoes_abertas.clear()
 
 def _cadastrar_conta_nova(dados):
@@ -186,7 +222,7 @@ def _cadastrar_conta_nova(dados):
     ])
     get_contas.clear()
 
-STATUS_ABERTOS = {"pendente", "em processo", "em aprovação cliente"}
+STATUS_ABERTOS = {"pendente", "em processo", "p/ assinatura (clicksign)", "em aprovação cliente"}  # o último é o nome antigo (até 29/12/2026)
 
 @st.cache_data(ttl=15)
 def get_solicitacoes_abertas(banker_id):
@@ -219,6 +255,9 @@ def get_solicitacoes_abertas(banker_id):
             "status":                 status,
             "cancelamento_solicitado":            str(r.get("cancelamento_solicitado", "")).strip(),
             "banker_solicitacao_cancelamento":    str(r.get("banker_solicitacao_cancelamento", "")).strip(),
+            "conta_btg":              str(r.get("conta_btg_origem", "")).strip(),
+            "pix":                    str(r.get("forma_final", "")).strip().upper() == "PIX",
+            "final_titular":          str(r.get("final_titular", "")).strip(),
         })
     return abertas
 

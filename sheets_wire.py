@@ -115,7 +115,7 @@ def registrar_wire(d):
     return sid
 
 
-STATUS_ABERTOS = {"pendente", "em processo", "em aprovação cliente"}
+STATUS_ABERTOS = {"pendente", "em processo", "p/ assinatura (clicksign)", "em aprovação cliente"}  # o último é o nome antigo (até 29/12/2026)
 
 
 def _dp(v):

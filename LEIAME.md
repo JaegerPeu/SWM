@@ -1,23 +1,16 @@
 ---
 tipo: leiame
 area: SWM
-tags: [SWM, automacao, ted]
-atualizado: 2026-12-23
+tags: [SWM, automacao, ted, pix]
+atualizado: 2026-12-29
 ---
 
-# Para publicar: assinante do Clicksign na TED para terceiro
+# Para publicar: PIX pelo Banking e check do ok do cliente
 
-Base: repositório de deploy (commit `c4705b7`, 19/11/2026). **Não publicado.** Mudam só `app.py`, `sheets.py` e `email_notif.py`.
+**Não publicado.** Base: o que está no ar (commit `6012f15`, 23/12/2026). Cópia de `Boletador-Ok-Pix-Beta`; regras em `DESENHO.md` de lá.
 
-- TED para terceiro pede quem assina (obrigatório), a partir da aba `Assinantes`. Conta sem ninguém: nome, CPF/CNPJ e e-mail à mão. Em conta conjunta basta um.
-- Terceiro = CPF/CNPJ do destino diferente do titular, cotitular ou empresa da conta. Sem dado para comparar, o app pergunta.
-- Grava em `Solicitacoes` T (`finalidade`, que não era gravada) e U (`assinante_clicksign`), e mostra no e-mail do middle@ e na tela final.
-- Aba `Assinantes` (criada em 23/12/2026, 141 linhas): conta_btg, nome, cpf_cnpj, email, papel. Fonte: cadastro da API do BTG. Papel `Empresa` serve só para comparar o CNPJ. Carga única: conta nova precisa ser acrescentada.
-- Teste: tela completa com dados fictícios e planilha simulada, 15 verificações sem falha.
+1. No repositório do Boletador: Add file > Upload files, com os 5 arquivos `.py` desta pasta, e Commit changes.
+2. A tela atualiza sozinha. Conferir uma TED real com PIX: as colunas V a AA da aba `Solicitacoes` são criadas na primeira gravação.
+3. Para voltar: subir os arquivos de `Para-publicar-20261223` e, de `Boletador-Ok-Pix-Beta/_arquivo/publicado-20261223`, `sheets_wire.py` e `wire_ui.py`.
 
-## Ordem para publicar
-1. ~~Criar o cabeçalho `assinante_clicksign` em `Solicitacoes!U1`~~ feito em 23/12/2026.
-2. Subir os 3 arquivos no repositório.
-3. Conferir uma TED para terceiro real.
-
-Falta depois: levar o campo ao card do Notion e ao e-mail do time (`ted_to_notion_novo.py`, servidor).
+Não depende do servidor. Até o script de lá ser atualizado, o e-mail ao time e o card do Notion não mostram o destino final do PIX, e a coluna "P/ Assinatura (Clicksign)" não deve ser usada.
